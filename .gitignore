@@ -1,0 +1,21 @@
+# Rider / .idea
+.idea/
+*.user
+*.sln.docstates
+
+# Build results
+bin/
+obj/
+*.dll
+*.pdb
+
+# .NET / NuGet
+packages/
+*.nuget.props
+*.nuget.targets
+*.cache
+project.assets.json
+*.AssemblyInfo.cs
+
+# VS Code (на всякий случай)
+.vscode/
