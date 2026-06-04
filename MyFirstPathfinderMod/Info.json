@@ -1,7 +1,7 @@
 {
   "Id": "MyFirstPathfinderMod",
   "DisplayName": "My First Pathfinder Mod",
-  "Version": "0.0.1",
+  "Version": "0.0.3",
   "Author": "YourName",
   "AssemblyName": "MyFirstPathfinderMod.dll",
   "EntryMethod": "MyFirstPathfinderMod.Main.Load",

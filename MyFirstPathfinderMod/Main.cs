@@ -1,7 +1,14 @@
 using System;
 using System.Reflection;
+using System.Collections.Generic;
 using UnityModManagerNet;
-using HarmonyLib; // Добавили пространство имен Harmony
+using HarmonyLib;
+using Kingmaker.Blueprints;
+using Kingmaker.Blueprints.JsonSystem;
+using Kingmaker.DialogSystem;
+using Kingmaker.DialogSystem.Blueprints;
+using Kingmaker.Localization;
+using Kingmaker.ElementsSystem;
 
 namespace MyFirstPathfinderMod
 {
@@ -9,45 +16,38 @@ namespace MyFirstPathfinderMod
     {
         public static UnityModManager.ModEntry.ModLogger Logger;
         public static bool Enabled;
-        private static Harmony m_Harmony; // Хранилище для нашего экземпляра Harmony
+        private static Harmony m_Harmony;
 
         public static bool Load(UnityModManager.ModEntry modEntry)
         {
             Logger = modEntry.Logger;
-            
-            // Инициализируем Harmony уникальным идентификатором нашего мода
             m_Harmony = new Harmony(modEntry.Info.Id);
-
             modEntry.OnToggle = OnToggle;
 
-            Logger.Log("Мод MyFirstPathfinderMod успешно загружен движком!");
+            Logger.Log("Мод MyFirstPathfinderMod (Курс 2: Анатомия) загружен.");
             return true;
         }
 
         public static bool OnToggle(UnityModManager.ModEntry modEntry, bool value)
         {
             if (Enabled == value) return true;
-            
             Enabled = value;
 
             if (Enabled)
             {
-                Logger.Log("Мод активирован. Применяем Harmony-патчи...");
+                Logger.Log("Активация патчей...");
                 try
                 {
-                    // Находим все классы с атрибутом [HarmonyPatch] в нашем моде и активируем их
                     m_Harmony.PatchAll(Assembly.GetExecutingAssembly());
-                    Logger.Log("Все патчи успешно применены!");
                 }
                 catch (Exception ex)
                 {
-                    Logger.Log($"Критическая ошибка при применении патчей: {ex}");
+                    Logger.Log($"Ошибка применения патчей: {ex}");
                 }
             }
             else
             {
-                Logger.Log("Мод деактивирован. Снимаем Harmony-патчи...");
-                // Отключаем только наши патчи, чтобы не сломать чужие моды
+                Logger.Log("Деактивация патчей...");
                 m_Harmony.UnpatchAll(modEntry.Info.Id);
             }
 
@@ -55,8 +55,82 @@ namespace MyFirstPathfinderMod
         }
     }
 
-	// Указываем Harmony, какой класс и метод игры мы хотим "вскрыть"
-    [HarmonyPatch(typeof(Kingmaker.Blueprints.JsonSystem.BlueprintsCache), "Init")]
+    // =========================================================================
+    // ИНСТРУМЕНТ КУРСА 2: АНАЛИЗАТОР АНАТОМИИ ИГРЫ
+    // =========================================================================
+    public static class BlueprintAnalyzer
+    {
+        public static void DumpCueStructure(string guid)
+        {
+            var cue = ResourcesLibrary.TryGetBlueprint<BlueprintCue>(guid);
+            if (cue == null)
+            {
+                Main.Logger.Log($"[Analyzer] Блюпринт с GUID {guid} не найден в кэше игры.");
+                return;
+            }
+
+            Main.Logger.Log("------------------------------------------------------------");
+            Main.Logger.Log($"[Analyzer] Сканирование структуры BlueprintCue: {cue.name}");
+            Main.Logger.Log($"[Analyzer] GUID: {cue.AssetGuid}");
+            Main.Logger.Log($"[Analyzer] Текст реплики: \"{cue.Text?.ToString()}\"");
+            
+            if (cue.Conditions?.Conditions != null)
+            {
+                Main.Logger.Log($"[Analyzer] Найдено условий (Conditions): {cue.Conditions.Conditions.Length}");
+                foreach (var cond in cue.Conditions.Conditions)
+                {
+                    if (cond == null) continue;
+                    Main.Logger.Log($"  -> Тип условия: {cond.GetType().Name} | Включено: {cond.Not}");
+                    
+                    // Если это проверка этюда, заглянем глубже через декомпиляцию полей
+                    if (cond.GetType().Name == "EtudeStatus")
+                    {
+                        var etudeField = cond.GetType().GetField("m_Etude", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+                        var etudeRef = etudeField?.GetValue(cond);
+                        Main.Logger.Log($"     [EtudeStatus] Ссылка на Этюд (m_Etude): {etudeRef?.ToString()}");
+                    }
+                }
+            }
+            else
+            {
+                Main.Logger.Log("[Analyzer] Условия отсутствуют (Доступно всем).");
+            }
+            Main.Logger.Log("------------------------------------------------------------");
+        }
+    }
+
+    // =========================================================================
+    // РЕФАКТОРИНГ: РАСШИРЕНИЯ ДЛЯ БЕЗОПАСНОЙ РАБОТЫ С РЕФЛЕКСИЕЙ (ОНТОЛОГИЯ ДАННЫХ)
+    // =========================================================================
+    public static class BlueprintReflectionExtensions
+    {
+        public static T CloneBlueprint<T>(this T original) where T : SimpleBlueprint
+        {
+            var cloneMethod = typeof(T).GetMethod("MemberwiseClone", BindingFlags.Instance | BindingFlags.NonPublic);
+            return (T)cloneMethod?.Invoke(original, null);
+        }
+
+        public static void SetPrivateField(this object obj, string fieldName, object value)
+        {
+            var field = obj.GetType().GetField(fieldName, BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+            if (field == null) // Ищем в базовых классах, если не нашли в дочернем
+                field = obj.GetType().BaseEntity()?.GetField(fieldName, BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+            
+            field?.SetValue(obj, value);
+        }
+
+        private static Type BaseEntity(this Type type)
+        {
+            if (type == null) return null;
+            if (type.BaseType?.Name == "SimpleBlueprint" || type.BaseType?.Name == "BlueprintReferenceBase") return type.BaseType;
+            return type.BaseType?.BaseEntity();
+        }
+    }
+
+    // =========================================================================
+    // ТОЧКА ВХОДА МОДИФИКАЦИИ
+    // =========================================================================
+    [HarmonyPatch(typeof(BlueprintsCache), "Init")]
     public static class BlueprintsCache_Init_Patch
     {
         [HarmonyPostfix]
@@ -64,125 +138,110 @@ namespace MyFirstPathfinderMod
         {
             try
             {
-                Main.Logger.Log("Начинаем создание цикличной развилки диалога с проверкой Этюдов...");
+                // УРОК КУРСА 2: Перед тем как что-то менять, изучаем анатомию оригинала прямо в рантайме!
+                // Сканируем официальную реплику Демона (Cue_0054), чтобы проверить её внутренности
+                BlueprintAnalyzer.DumpCueStructure("68507d699b3ebf2479b94a5a41fae4ef");
 
-                // --- 1. ДОСТАЕМ ОРИГИНАЛЫ ---
-                var camelliaAnswersList = Kingmaker.Blueprints.ResourcesLibrary.TryGetBlueprint<Kingmaker.DialogSystem.Blueprints.BlueprintAnswersList>("8d80566622d588440b88a02954833b1c");
-                var originalAnswer = camelliaAnswersList?.Answers[0].Get() as Kingmaker.DialogSystem.Blueprints.BlueprintAnswer;
-                
-                // Берем оригинальный ответ Камелии (Cue_0010) как основу для клонирования реплик
-                var originalCue = Kingmaker.Blueprints.ResourcesLibrary.TryGetBlueprint<Kingmaker.DialogSystem.Blueprints.BlueprintCue>("315c346a989b97441a70ab4d4e633964");
-                
+                Main.Logger.Log("Запуск сборки кастомной развилки диалога...");
+
+                // --- 1. СБОР ИСХОДНЫХ ДАННЫХ ---
+                var camelliaAnswersList = ResourcesLibrary.TryGetBlueprint<BlueprintAnswersList>("8d80566622d588440b88a02954833b1c");
+                var originalAnswer = camelliaAnswersList?.Answers[0].Get() as BlueprintAnswer;
+                var originalCue = ResourcesLibrary.TryGetBlueprint<BlueprintCue>("315c346a989b97441a70ab4d4e633964");
+
                 if (originalAnswer == null || originalCue == null) return;
 
-                // Подготавливаем инструменты рефлексии
-                var cloneAnswerMethod = typeof(Kingmaker.DialogSystem.Blueprints.BlueprintAnswer).GetMethod("MemberwiseClone", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
-                var cloneCueMethod = typeof(Kingmaker.DialogSystem.Blueprints.BlueprintCue).GetMethod("MemberwiseClone", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
-                var assetGuidField = typeof(Kingmaker.Blueprints.SimpleBlueprint).GetField("m_AssetGuid", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
-                var guidFieldRef = typeof(Kingmaker.Blueprints.BlueprintReferenceBase).GetField("deserializedGuid", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic);
-                var textFieldAnswer = typeof(Kingmaker.DialogSystem.Blueprints.BlueprintAnswer).GetField("Text", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic);
-                var textFieldCue = typeof(Kingmaker.DialogSystem.Blueprints.BlueprintCue).GetField("Text", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic);
-
-                // --- 2. СОЗДАЕМ НАШ ОТВЕТ ИГРОКА ---
-                var myCustomAnswer = (Kingmaker.DialogSystem.Blueprints.BlueprintAnswer)cloneAnswerMethod.Invoke(originalAnswer, null);
+                // --- 2. СОЗДАНИЕ ОТВЕТА ИГРОКА ---
+                var myCustomAnswer = originalAnswer.CloneBlueprint();
                 myCustomAnswer.name = "MyCustomCamelliaAnswer_0001";
                 
-                Kingmaker.Localization.LocalizationManager.CurrentPack.PutString("my_mod_camellia_answer", "[Мод] Камелия... Я знаю, кто ты на самом деле. И мне всё равно. Давай уедем вместе.");
-                var answerLoc = new Kingmaker.Localization.LocalizedString();
-                typeof(Kingmaker.Localization.LocalizedString).GetField("m_Key", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)?.SetValue(answerLoc, "my_mod_camellia_answer");
-                textFieldAnswer?.SetValue(myCustomAnswer, answerLoc);
+                LocalizationManager.CurrentPack.PutString("my_mod_camellia_answer", "[Мод] Камелия... Пусть я и знаю, какая ты на самом деле, мне всё равно. Может, уедем вместе, когда всё закончится?.");
+                var answerLoc = new LocalizedString();
+                answerLoc.SetPrivateField("m_Key", "my_mod_camellia_answer");
+                myCustomAnswer.SetPrivateField("Text", answerLoc);
 
-                var myAnswerGuid = Kingmaker.Blueprints.BlueprintGuid.Parse("fedcba9876543210fedcba9876543210");
-                assetGuidField?.SetValue(myCustomAnswer, myAnswerGuid);
-                Kingmaker.Blueprints.ResourcesLibrary.BlueprintsCache.AddCachedBlueprint(myAnswerGuid, myCustomAnswer);
-
-                // --- 3. СОЗДАЕМ РЕПЛИКУ ДЕМОНА (Чернуха) ---
-                var demonCue = (Kingmaker.DialogSystem.Blueprints.BlueprintCue)cloneCueMethod.Invoke(originalCue, null);
+                var myAnswerGuid = BlueprintGuid.Parse("fedcba9876543210fedcba9876543210");
+                myCustomAnswer.SetPrivateField("m_AssetGuid", myAnswerGuid);
+                ResourcesLibrary.BlueprintsCache.AddCachedBlueprint(myAnswerGuid, myCustomAnswer);
+                
+                // --- 3. СОЗДАНИЕ РЕПЛИКИ ДЕМОНА ---
+                var demonCue = originalCue.CloneBlueprint();
                 demonCue.name = "MyCustomCamelliaCue_Demon";
                 
-                Kingmaker.Localization.LocalizationManager.CurrentPack.PutString("my_mod_camellia_demon_cue", "О, мой рогатый господин... Какая нелепая трата времени на побеги. Зачем уезжать, когда мы можем разорвать этот мир на куски прямо здесь? Выпотрошить их всех, упиваясь криками, а потом... заняться друг другом на их горячих, окровавленных останках. Но если ты настаиваешь на Рубеже — я пойду за тобой. Соберем там лучшую жатву.");
-                var demonCueLoc = new Kingmaker.Localization.LocalizedString();
-                typeof(Kingmaker.Localization.LocalizedString).GetField("m_Key", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)?.SetValue(demonCueLoc, "my_mod_camellia_demon_cue");
-                textFieldCue?.SetValue(demonCue, demonCueLoc);
+                LocalizationManager.CurrentPack.PutString("my_mod_camellia_demon_cue", "О, мой рогатый господин... Какая нелепая трата времени на побеги. Зачем уезжать, когда мы можем разорвать этот мир на куски прямо здесь? Выпотрошить их всех, упиваясь криками, а потом... заняться друг другом на их горячих, окровавленных останках. Но если ты настаиваешь на Рубеже — я пойду за тобой. Соберем там лучшую жатву.");
+                var demonCueLoc = new LocalizedString();
+                demonCueLoc.SetPrivateField("m_Key", "my_mod_camellia_demon_cue");
+                demonCue.SetPrivateField("Text", demonCueLoc);
 
-                // ХАК: Извлекаем готовую и рабочую проверку Демона из оригинального игрового Cue_0054
-                Kingmaker.ElementsSystem.Condition demonEtudeCondition = null;
-                var officialDemonCue = Kingmaker.Blueprints.ResourcesLibrary.TryGetBlueprint<Kingmaker.DialogSystem.Blueprints.BlueprintCue>("68507d699b3ebf2479b94a5a41fae4ef");
+                // Извлечение Этюда Демона из оригинального Cue_0054
+                Condition demonEtudeCondition = null;
+                var officialDemonCue = ResourcesLibrary.TryGetBlueprint<BlueprintCue>("68507d699b3ebf2479b94a5a41fae4ef");
                 
-                if (officialDemonCue != null && officialDemonCue.Conditions?.Conditions != null)
+                if (officialDemonCue?.Conditions?.Conditions != null)
                 {
                     foreach (var cond in officialDemonCue.Conditions.Conditions)
                     {
-                        if (cond != null && cond.GetType().Name == "EtudeStatus")
+                        if (cond?.GetType().Name == "EtudeStatus")
                         {
-                            // Клонируем официальное условие, чтобы случайно не испортить оригинал в базе игры
-                            var cloneConditionMethod = cond.GetType().GetMethod("MemberwiseClone", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
-                            demonEtudeCondition = cloneConditionMethod?.Invoke(cond, null) as Kingmaker.ElementsSystem.Condition;
+                            var cloneMethod = cond.GetType().GetMethod("MemberwiseClone", BindingFlags.Instance | BindingFlags.NonPublic);
+                            demonEtudeCondition = cloneMethod?.Invoke(cond, null) as Condition;
                             break;
                         }
                     }
                 }
 
-                var demonConditionsChecker = new Kingmaker.ElementsSystem.ConditionsChecker();
-                demonConditionsChecker.Operation = Kingmaker.ElementsSystem.Operation.And;
-                
+                var demonConditionsChecker = new ConditionsChecker { Operation = Operation.And };
                 if (demonEtudeCondition != null)
                 {
-                    demonConditionsChecker.Conditions = new Kingmaker.ElementsSystem.Condition[] { demonEtudeCondition };
-                    Main.Logger.Log("Успешно скопировано официальное условие проверки Этюда Демона!");
+                    demonConditionsChecker.Conditions = new[] { demonEtudeCondition };
+                    Main.Logger.Log("Успешно импортирована проверка EtudeStatus для Демона.");
                 }
                 else
                 {
-                    Main.Logger.Log("Внимание: Не удалось извлечь EtudeStatus из Cue_0054. Ветка Демона останется без проверки!");
-                    demonConditionsChecker.Conditions = new Kingmaker.ElementsSystem.Condition[0];
+                    demonConditionsChecker.Conditions = new Condition[0];
                 }
-                
                 demonCue.Conditions = demonConditionsChecker;
 
-                var demonCueGuid = Kingmaker.Blueprints.BlueprintGuid.Parse("aaaabbbbccccddddeeeeffff00001111");
-                assetGuidField?.SetValue(demonCue, demonCueGuid);
-                Kingmaker.Blueprints.ResourcesLibrary.BlueprintsCache.AddCachedBlueprint(demonCueGuid, demonCue);
+                var demonCueGuid = BlueprintGuid.Parse("aaaabbbbccccddddeeeeffff00001111");
+                demonCue.SetPrivateField("m_AssetGuid", demonCueGuid);
+                ResourcesLibrary.BlueprintsCache.AddCachedBlueprint(demonCueGuid, demonCue);
 
-                // --- 4. СОЗДАЕМ СТАНДАРТНУЮ РЕПЛИКУ КАМЕЛИИ ---
-                var defaultCue = (Kingmaker.DialogSystem.Blueprints.BlueprintCue)cloneCueMethod.Invoke(originalCue, null);
+                // --- 4. СОЗДАНИЕ ДЕФОЛТНОЙ РЕПЛИКИ ---
+                var defaultCue = originalCue.CloneBlueprint();
                 defaultCue.name = "MyCustomCamelliaCue_Default";
                 
-                Kingmaker.Localization.LocalizationManager.CurrentPack.PutString("my_mod_camellia_default_cue", "Уехать?.. С тобой? Если обещаешь, что не будет скучно, после похода в Рубеж.");
-                var defaultCueLoc = new Kingmaker.Localization.LocalizedString();
-                typeof(Kingmaker.Localization.LocalizedString).GetField("m_Key", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)?.SetValue(defaultCueLoc, "my_mod_camellia_default_cue");
-                textFieldCue?.SetValue(defaultCue, defaultCueLoc);
-                
-                defaultCue.Conditions = new Kingmaker.ElementsSystem.ConditionsChecker() { Conditions = new Kingmaker.ElementsSystem.Condition[0] };
+                LocalizationManager.CurrentPack.PutString("my_mod_camellia_default_cue", "Уехать?.. С тобой? Если обещаешь, что не будет скучно, после похода в Рубеж.");
+                var defaultCueLoc = new LocalizedString();
+                defaultCueLoc.SetPrivateField("m_Key", "my_mod_camellia_default_cue");
+                defaultCue.SetPrivateField("Text", defaultCueLoc);
+                defaultCue.Conditions = new ConditionsChecker { Conditions = new Condition[0] };
 
-                var defaultCueGuid = Kingmaker.Blueprints.BlueprintGuid.Parse("11110000ffffeeeeddddccccbbbbaaaa");
-                assetGuidField?.SetValue(defaultCue, defaultCueGuid);
-                Kingmaker.Blueprints.ResourcesLibrary.BlueprintsCache.AddCachedBlueprint(defaultCueGuid, defaultCue);
+                var defaultCueGuid = BlueprintGuid.Parse("11110000ffffeeeeddddccccbbbbaaaa");
+                defaultCue.SetPrivateField("m_AssetGuid", defaultCueGuid);
+                ResourcesLibrary.BlueprintsCache.AddCachedBlueprint(defaultCueGuid, defaultCue);
 
-                // --- 5. СВЯЗЫВАЕМ НАШ ОТВЕТ С РЕПЛИКАМИ ---
-                var demonCueRef = new Kingmaker.Blueprints.BlueprintCueBaseReference();
-                guidFieldRef?.SetValue(demonCueRef, demonCueGuid);
+                // --- 5. СВЯЗЫВАНИЕ И ИНЪЕКЦИЯ ---
+                var demonCueRef = new BlueprintCueBaseReference();
+                demonCueRef.SetPrivateField("deserializedGuid", demonCueGuid);
 
-                var defaultCueRef = new Kingmaker.Blueprints.BlueprintCueBaseReference();
-                guidFieldRef?.SetValue(defaultCueRef, defaultCueGuid);
+                var defaultCueRef = new BlueprintCueBaseReference();
+                defaultCueRef.SetPrivateField("deserializedGuid", defaultCueGuid);
 
-                var newCueSelection = new Kingmaker.DialogSystem.CueSelection();
-                newCueSelection.Cues = new System.Collections.Generic.List<Kingmaker.Blueprints.BlueprintCueBaseReference>();
-                
-                newCueSelection.Cues.Add(demonCueRef); 
-                newCueSelection.Cues.Add(defaultCueRef);
-
+                var newCueSelection = new Kingmaker.DialogSystem.CueSelection
+                {
+                    Cues = new List<BlueprintCueBaseReference> { demonCueRef, defaultCueRef }
+                };
                 myCustomAnswer.NextCue = newCueSelection;
 
-                // --- 6. ВСТАВЛЯЕМ НАШ ОТВЕТ В ДИАЛОГ ---
-                var myAnswerRef = new Kingmaker.Blueprints.BlueprintAnswerBaseReference();
-                guidFieldRef?.SetValue(myAnswerRef, myAnswerGuid);
+                var myAnswerRef = new BlueprintAnswerBaseReference();
+                myAnswerRef.SetPrivateField("deserializedGuid", myAnswerGuid);
                 camelliaAnswersList.Answers.Add(myAnswerRef);
 
-                Main.Logger.Log("Успех! Патч полностью собран и готов к работе.");
+                Main.Logger.Log("Модификация успешно интегрирована в BlueprintCatalog.");
             }
             catch (Exception ex)
             {
-                Main.Logger.Log($"Ошибка внутри патча развилки: {ex}");
+                Main.Logger.Log($"Критическая ошибка патча: {ex}");
             }
         }
     }
